@@ -283,7 +283,7 @@ dry_out=$(PATH="$FAKE_BIN:$PATH" \
     GIZLET_J2ME_DRY_RUN=1 \
     "$RT/bin/launch" run --dir="$FAKE_GAME" --entry=game.jar --save="$FAKE_SAVE" -- --width 176 --height 220 --rotate 90)
 echo "  launch dry-run (id match): $dry_out"
-printf '%s\n' "$dry_out" | grep -q 'DRY_RUN root=/ save=/save game=/game/game.jar ld_ok=1 rt1_ok=1 java8_ok=1 java8_ro=1 game_ro=1 jar_ok=1 width=176 height=220 rotate=90' || {
+printf '%s\n' "$dry_out" | grep -q 'DRY_RUN root=/ save=/save game=/game/game.jar ld_ok=1 rt1_ok=1 java8_ok=1 java8_ro=1 game_ro=1 jar_ok=1 caps_zero=1 remount_denied=1 width=176 height=220 rotate=90' || {
     echo "FAIL: unexpected launch dry-run output: $dry_out" >&2
     exit 1
 }
@@ -301,7 +301,7 @@ dry_jad=$(PATH="$FAKE_BIN:$PATH" \
     GIZLET_J2ME_DRY_RUN=1 \
     "$RT/bin/launch" run --dir="$FAKE_GAME" --entry=game.jad --save="$FAKE_SAVE")
 echo "  launch dry-run (mount_names + .jad): $dry_jad"
-printf '%s\n' "$dry_jad" | grep -q 'DRY_RUN root=/ save=/save game=/game/game.jad ld_ok=1 rt1_ok=1 java8_ok=1 java8_ro=1 game_ro=1 jar_ok=1 width=240 height=320 rotate=0' || {
+printf '%s\n' "$dry_jad" | grep -q 'DRY_RUN root=/ save=/save game=/game/game.jad ld_ok=1 rt1_ok=1 java8_ok=1 java8_ro=1 game_ro=1 jar_ok=1 caps_zero=1 remount_denied=1 width=240 height=320 rotate=0' || {
     echo "FAIL: unexpected mount_names/.jad dry-run output: $dry_jad" >&2
     exit 1
 }
@@ -403,7 +403,7 @@ PY
 )
 cleanup_space_mount
 echo "  launch unprivileged (UID 20001 / NoNewPrivs=1): $user_out"
-printf '%s\n' "$user_out" | grep -q 'DRY_RUN root=/ save=/save game=/game/game.jar ld_ok=1 rt1_ok=1 java8_ok=1 java8_ro=1 game_ro=1 jar_ok=1' || {
+printf '%s\n' "$user_out" | grep -q 'DRY_RUN root=/ save=/save game=/game/game.jar ld_ok=1 rt1_ok=1 java8_ok=1 java8_ro=1 game_ro=1 jar_ok=1 caps_zero=1 remount_denied=1' || {
     echo "FAIL: unexpected userns dry-run output: $user_out" >&2
     exit 1
 }

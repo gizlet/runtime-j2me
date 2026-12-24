@@ -8,8 +8,10 @@
 #include <grp.h>
 #include <libgen.h>
 #include <limits.h>
+#include <linux/capability.h>
 #include <linux/loop.h>
 #include <linux/prctl.h>
+#include <linux/securebits.h>
 #include <poll.h>
 #include <sched.h>
 #include <signal.h>
@@ -788,6 +790,75 @@ static int wait_init_monitoring(pid_t app_pid, int death_read_fd, int wake_read_
     }
 }
 
+static int drop_bounding_and_secbits(void) {
+#ifdef PR_CAP_AMBIENT
+    (void)prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0);
+#endif
+    for (int cap = 0; ; cap++) {
+        int present = prctl(PR_CAPBSET_READ, cap, 0, 0, 0);
+        if (present < 0) {
+            if (errno == EINVAL) {
+                break;
+            }
+            perror("launch: PR_CAPBSET_READ");
+            return -1;
+        }
+        if (present == 0) {
+            continue;
+        }
+        if (prctl(PR_CAPBSET_DROP, cap, 0, 0, 0) != 0) {
+            if (errno == EINVAL) {
+                break;
+            }
+            perror("launch: PR_CAPBSET_DROP");
+            return -1;
+        }
+    }
+    unsigned long secbits = SECBIT_NOROOT | SECBIT_NOROOT_LOCKED |
+                            SECBIT_NO_SETUID_FIXUP | SECBIT_NO_SETUID_FIXUP_LOCKED;
+    if (prctl(PR_SET_SECUREBITS, secbits, 0, 0, 0) != 0 && errno != EPERM) {
+        perror("launch: PR_SET_SECUREBITS");
+        return -1;
+    }
+    return 0;
+}
+
+static int clear_process_caps(void) {
+    struct __user_cap_header_struct hdr;
+    struct __user_cap_data_struct data[2];
+    memset(&hdr, 0, sizeof(hdr));
+    memset(data, 0, sizeof(data));
+    hdr.version = _LINUX_CAPABILITY_VERSION_3;
+    hdr.pid = 0;
+    if (syscall(SYS_capset, &hdr, data) != 0) {
+        perror("launch: capset");
+        return -1;
+    }
+    return 0;
+}
+
+static int proc_status_caps_cleared(void) {
+    FILE *f = fopen("/proc/self/status", "re");
+    if (!f) return 0;
+    char line[256];
+    int eff_zero = 0, prm_zero = 0, bnd_zero = 0, nnp_one = 0;
+    while (fgets(line, sizeof(line), f)) {
+        char key[64], val[128];
+        if (sscanf(line, "%63[^:]: %127s", key, val) != 2) continue;
+        if (strcmp(key, "CapEff") == 0) {
+            eff_zero = (strspn(val, "0") == strlen(val)) ? 1 : 0;
+        } else if (strcmp(key, "CapPrm") == 0) {
+            prm_zero = (strspn(val, "0") == strlen(val)) ? 1 : 0;
+        } else if (strcmp(key, "CapBnd") == 0) {
+            bnd_zero = (strspn(val, "0") == strlen(val)) ? 1 : 0;
+        } else if (strcmp(key, "NoNewPrivs") == 0) {
+            nnp_one = (strcmp(val, "1") == 0) ? 1 : 0;
+        }
+    }
+    fclose(f);
+    return eff_zero && prm_zero && bnd_zero && nnp_one;
+}
+
 static void usage(FILE *out) {
     fprintf(out,
         "Usage: launch run --dir=<app_dir> --entry=<relpath> --save=<save_dir> "
@@ -1363,12 +1434,29 @@ int main(int argc, char **argv) {
             perror("launch: setgroups");
             _exit(1);
         }
-        if (setgid(65534) != 0 || setuid(65534) != 0) {
-            perror("launch: drop privileges");
+        if (setgid(65534) != 0) {
+            perror("launch: setgid");
             _exit(1);
         }
     }
-    prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+    /* Drop bounding set and lock SECBIT_NOROOT while still holding CAP_SETPCAP,
+     * before setuid(65534) or clearing effective/permitted/inheritable caps. */
+    if (drop_bounding_and_secbits() != 0) {
+        _exit(1);
+    }
+    if (drop_nobody) {
+        if (setuid(65534) != 0) {
+            perror("launch: setuid");
+            _exit(1);
+        }
+    }
+    if (clear_process_caps() != 0) {
+        _exit(1);
+    }
+    if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) {
+        perror("launch: PR_SET_NO_NEW_PRIVS");
+        _exit(1);
+    }
 
     if (j2me_apply_save_config("/save", &parsed_input) != 0) {
         fprintf(stderr, "launch: failed to prepare isolated /save directories/config\n");
@@ -1457,7 +1545,11 @@ int main(int argc, char **argv) {
         struct statvfs gsv, jsv;
         int game_ro = (statvfs(game_path, &gsv) == 0 && (gsv.f_flag & ST_RDONLY) != 0) ? 1 : 0;
         int java8_ro = (statvfs("/opt/java8/bin/java", &jsv) == 0 && (jsv.f_flag & ST_RDONLY) != 0) ? 1 : 0;
-        printf("DRY_RUN root=/ save=/save game=%s ld_ok=%d rt1_ok=%d java8_ok=%d java8_ro=%d game_ro=%d jar_ok=%d width=%d height=%d rotate=%d\n",
+        int caps_zero = proc_status_caps_cleared();
+        errno = 0;
+        int remount_rc = mount(NULL, "/game", NULL, MS_REMOUNT | MS_BIND, NULL);
+        int remount_denied = (remount_rc != 0 && (errno == EPERM || errno == EACCES)) ? 1 : 0;
+        printf("DRY_RUN root=/ save=/save game=%s ld_ok=%d rt1_ok=%d java8_ok=%d java8_ro=%d game_ro=%d jar_ok=%d caps_zero=%d remount_denied=%d width=%d height=%d rotate=%d\n",
                game_path,
                access("/lib/ld-linux-aarch64.so.1", X_OK) == 0 ? 1 : 0,
                access("/data/device/runtime/1/lib/libc.so.6", R_OK) == 0 ? 1 : 0,
@@ -1465,6 +1557,8 @@ int main(int argc, char **argv) {
                java8_ro,
                game_ro,
                access("/usr/share/freej2me/freej2me-sdl.jar", R_OK) == 0 ? 1 : 0,
+               caps_zero,
+               remount_denied,
                run_opts.width,
                run_opts.height,
                run_opts.rotate);

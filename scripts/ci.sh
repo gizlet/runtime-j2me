@@ -87,7 +87,7 @@ res = subprocess.run(
 if res.returncode != 0:
     sys.stderr.write(res.stdout + res.stderr)
     raise SystemExit(f"host UID 20001 J2ME launch failed: {res.returncode}")
-expected = "DRY_RUN root=/ save=/save game=/game/game.jar ld_ok=1 rt1_ok=1 java8_ok=1 java8_ro=1 game_ro=1 jar_ok=1 width=240 height=320 rotate=90"
+expected = "DRY_RUN root=/ save=/save game=/game/game.jar ld_ok=1 rt1_ok=1 java8_ok=1 java8_ro=1 game_ro=1 jar_ok=1 caps_zero=1 remount_denied=1 width=240 height=320 rotate=90"
 assert expected in res.stdout, res.stdout
 cfg = pathlib.Path(save) / "config" / "freej2me" / "input.cfg"
 assert cfg.is_file(), "missing host UID 20001 input.cfg"
