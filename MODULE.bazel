@@ -1,0 +1,49 @@
+module(
+    name = "gizlet_runtime_j2me",
+    version = "0.1.0",
+)
+
+bazel_dep(name = "rules_cc", version = "0.2.28")
+bazel_dep(name = "rules_rust", version = "0.75.0")
+bazel_dep(name = "gizlet_os", version = "0.0.0")
+
+rust = use_extension("@rules_rust//rust:extensions.bzl", "rust")
+rust.toolchain(
+    edition = "2024",
+    versions = ["1.100.0"],
+)
+use_repo(rust, "rust_toolchains")
+register_toolchains("@rust_toolchains//:all")
+
+archive_override(
+    module_name = "gizlet_os",
+    integrity = "sha256-lSJZG4Mh4PPwxMRcfs5Ykzf+2nsErLgWOEHyevPxlI0=",
+    strip_prefix = "os-d5a50933b374918d328e13f5604b514b26dc565f",
+    urls = ["https://github.com/gizlet/os/archive/d5a50933b374918d328e13f5604b514b26dc565f.tar.gz"],
+)
+
+http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")
+
+http_file(
+    name = "freej2me_plus_src",
+    downloaded_file_path = "freej2me-plus-a53d8e6c.tar.gz",
+    sha256 = "211e2bc639a4b342212af2c5bebc1c66162aa0808c322b5e7dcc3dfb1557a824",
+    urls = ["https://github.com/TASEmulators/freej2me-plus/archive/a53d8e6c6c1a32b8812a22b02ef00b19b1775f75.tar.gz"],
+)
+
+debian_ext = use_extension("@gizlet_os//devops/bazel/debian:repositories.bzl", "debian")
+use_repo(debian_ext, "debian_bookworm_arm64")
+
+debian_packages = use_repo_rule("@gizlet_os//devops/bazel/debian:repositories.bzl", "debian_packages")
+
+debian_packages(
+    name = "debian_forky_j2me",
+    lock = "//third_party/debian:packages.lock.json",
+)
+
+debian_sources = use_repo_rule("//third_party/debian:defs.bzl", "debian_sources")
+
+debian_sources(
+    name = "debian_forky_sources",
+    lock = "//third_party/debian:packages.lock.json",
+)

@@ -1,0 +1,180 @@
+diff -ruN orig/src/javax/microedition/media/Manager.java mod/src/javax/microedition/media/Manager.java
+--- orig/src/javax/microedition/media/Manager.java	2026-12-25 04:02:02
++++ mod/src/javax/microedition/media/Manager.java	2026-12-25 04:02:02
+@@ -386,9 +386,13 @@
+ 				wasPlaying = true;
+ 			}
+ 
+-			for(int i = 0; i < Mobile.numExclusiveSynths; i++)
++			Soundbank targetSoundfont = Manager.getCustomSoundfont();
++			if (targetSoundfont != null && exclusiveSynths != null)
+ 			{
+-				if(exclusiveSynths[i] != null) { exclusiveSynths[i].loadAllInstruments(Manager.getCustomSoundfont()); }
++				for(int i = 0; i < Mobile.numExclusiveSynths; i++)
++				{
++					if(exclusiveSynths[i] != null) { exclusiveSynths[i].loadAllInstruments(targetSoundfont); }
++				}
+ 			}
+ 
+ 			// Restart the sequencer if needed
+@@ -413,9 +417,10 @@
+ 
+ 	public static synchronized int retrieveAvailableSynthIndex()
+ 	{
++		if (!engineReady || exclusiveSequencers == null) { return -1; }
+ 		for(int i = 0; i < Mobile.numExclusiveSynths; i++)
+ 		{
+-			if(!exclusiveSequencers[i].isRunning() && (synthIdxInUse & (1 << i)) == 0)
++			if(exclusiveSequencers[i] != null && !exclusiveSequencers[i].isRunning() && (synthIdxInUse & (1 << i)) == 0)
+ 			{
+ 				synthIdxInUse |= (byte) (1 << i);
+ 				return i;
+@@ -469,6 +474,6 @@
+ 			engineReady = true;
+ 			Mobile.log(Mobile.LOG_DEBUG, Manager.class.getName() + ": " + "Synthesizer for sequenced and tone data is ready.");
+ 		}
+-		catch (MidiUnavailableException e) { Mobile.log(Mobile.LOG_ERROR, Manager.class.getName() + ": " + "Couldn't open Tone Player: " + e.getMessage()); }
++		catch (Exception e) { Mobile.log(Mobile.LOG_WARNING, Manager.class.getName() + ": " + "MIDI/audio unavailable, continuing silently: " + e.getMessage()); engineReady = false; }
+ 	}
+ }
+diff -ruN orig/src/org/recompile/freej2me/Libretro.java mod/src/org/recompile/freej2me/Libretro.java
+--- orig/src/org/recompile/freej2me/Libretro.java	2026-12-25 04:02:02
++++ mod/src/org/recompile/freej2me/Libretro.java	2026-12-25 04:32:29
+@@ -82,10 +82,10 @@
+ 
+ 		/* Once it finishes parsing all arguments, it's time to set up freej2me-lr */
+ 
+-		// Load the system settings on boot, we use it to set the UI language
+-		// and netplay name (though UI language is useless in libretro anyway)
+-		Mobile.config.loadSystemSettings();
+ 		Mobile.setPlatform(new MobilePlatform(lcdWidth, lcdHeight), new Runnable() { public void run() { settingsChanged(); } });
++		// Load the system settings after Mobile.config is initialized by setPlatform()
++		new File("freej2me_system").mkdirs();
++		Mobile.config.loadSystemSettings();
+ 		lcdData = Mobile.getPlatform().getLcdFrontbuffer().getDataBuffer();
+ 
+ 		// The painter here is only really used to check for frontend pauses
+@@ -185,11 +185,15 @@
+ 
+ 							case 10: // load jar
+ 								buffer = new byte[code];
+-								bytesRead = System.in.read(buffer);
++								bytesRead = readFully(buffer);
+ 
+-								path = new String(buffer, 0, bytesRead);
++								path = new String(buffer, 0, bytesRead, "UTF-8");
++								if (path.startsWith("file://"))
++								{
++									path = URLDecoder.decode(path, Mobile.textEncoding);
++								}
+ 
+-								if(Mobile.getPlatform().load(getFormattedLocation(URLDecoder.decode(path, Mobile.textEncoding))))
++								if(Mobile.getPlatform().load(getFormattedLocation(path)))
+ 								{
+ 									if(Mobile.libretroRestartRequested == 1)
+ 									{
+@@ -212,17 +216,17 @@
+ 
+ 							case 11: // set save path
+ 								buffer = new byte[code];
+-								bytesRead = System.in.read(buffer);
++								bytesRead = readFully(buffer);
+ 
+-								Mobile.getPlatform().dataPath = new String(buffer, 0, bytesRead);
++								Mobile.getPlatform().dataPath = new String(buffer, 0, bytesRead, "UTF-8");
+ 							break;
+ 
+ 
+ 							case 12: // Received settings from libretro core
+ 								buffer = new byte[code];
+-								bytesRead = System.in.read(buffer);
++								bytesRead = readFully(buffer);
+ 
+-								String cfgvars = new String(buffer, 0, bytesRead);
++								String cfgvars = new String(buffer, 0, bytesRead, "UTF-8");
+ 								/* Tokens: [0]="FJ2ME_LR_OPTS:", [1]=width, [2]=height, [3]=rotate, [4]=phone, [5]=fps, ... */
+ 								cfgtokens = cfgvars.split("[| x]", 0);
+ 								/*
+@@ -333,8 +337,11 @@
+ 							break;
+ 
+ 							case 13: // Run jar
+-								buffer = new byte[code];
+-								bytesRead = System.in.read(buffer);
++								if (code > 0)
++								{
++									buffer = new byte[code];
++									readFully(buffer);
++								}
+ 								Mobile.getPlatform().runJar();
+ 							break;
+ 
+@@ -413,6 +420,10 @@
+ 									synchronized (Mobile.getPlatform().getLcdFrontbuffer())
+ 									{
+ 										final int[] lcd = lcdData;
++										if (frameBuffer.length < lcd.length * 3)
++										{
++											frameBuffer = new byte[lcd.length * 3];
++										}
+ 										final byte[] fb = frameBuffer;
+ 										// Copy right away if there is no repaint. Framebuffer didn't change.
+ 										if(hasRepainted)
+@@ -443,6 +454,18 @@
+ 			}
+ 			catch (Exception e) { System.exit(0); }
+ 		} // run()
++
++		private int readFully(byte[] dst) throws java.io.IOException
++		{
++			int off = 0;
++			while (off < dst.length)
++			{
++				int n = System.in.read(dst, off, dst.length - off);
++				if (n < 0) { break; }
++				off += n;
++			}
++			return off;
++		}
+ 	} // LibretroIO
+ 	
+ 	// When a key is released, this is called to find if any other key is currently pressed for repeats
+diff -ruN orig/src/org/recompile/mobile/Mobile.java mod/src/org/recompile/mobile/Mobile.java
+--- orig/src/org/recompile/mobile/Mobile.java	2026-12-25 04:39:50
++++ mod/src/org/recompile/mobile/Mobile.java	2026-12-25 04:40:16
+@@ -1143,6 +1143,7 @@
+ 		netplayDeviceName = config.sysSettings.get("netplayDeviceName");
+ 
+ 		// Then move on to per-app settings
++		if (config.settings.isEmpty()) { return false; }
+ 		lcdWidth = Integer.parseInt(config.settings.get("scrwidth"));
+ 		lcdHeight = Integer.parseInt(config.settings.get("scrheight"));
+ 
+diff -ruN orig/src/org/recompile/mobile/players/MIDIPlayer.java mod/src/org/recompile/mobile/players/MIDIPlayer.java
+--- orig/src/org/recompile/mobile/players/MIDIPlayer.java	2026-12-25 04:02:31
++++ mod/src/org/recompile/mobile/players/MIDIPlayer.java	2026-12-25 04:02:31
+@@ -272,6 +272,10 @@
+ 		if(!synthReserved)
+ 		{
+ 			this.synthIdx = Manager.retrieveAvailableSynthIndex();
++			if (this.synthIdx < 0 || Manager.exclusiveSynths == null || Manager.exclusiveSynths[this.synthIdx] == null)
++			{
++				throw new MidiUnavailableException("MIDI synthesizer unavailable");
++			}
+ 			this.synthesizer = Manager.exclusiveSynths[synthIdx];
+ 			this.receiver = Manager.exclusiveReceivers[synthIdx];
+ 			this.midi = Manager.exclusiveSequencers[synthIdx];
+diff -ruN orig/src/org/recompile/mobile/players/SMAFPlayer.java mod/src/org/recompile/mobile/players/SMAFPlayer.java
+--- orig/src/org/recompile/mobile/players/SMAFPlayer.java	2026-12-25 04:02:31
++++ mod/src/org/recompile/mobile/players/SMAFPlayer.java	2026-12-25 04:02:31
+@@ -270,6 +270,10 @@
+ 		if (!synthReserved)
+ 		{
+ 			this.synthIdx = Manager.retrieveAvailableSynthIndex();
++			if (this.synthIdx < 0 || Manager.exclusiveSynths == null || Manager.exclusiveSynths[this.synthIdx] == null)
++			{
++				return;
++			}
+ 			this.synthesizer = Manager.exclusiveSynths[synthIdx];
+ 			this.receiver = Manager.exclusiveReceivers[synthIdx];
+ 			this.midi = Manager.exclusiveSequencers[synthIdx];

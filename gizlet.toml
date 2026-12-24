@@ -1,0 +1,32 @@
+id = "io.gizlet.runtime-j2me"
+name = "FreeJ2ME-Plus Runtime"
+version = "0.1.0"
+kind = "runtime"
+runtime = 1
+license = "GPL-3.0-or-later"
+description = "Requires Gizlet OS 0.11.9 or later. FreeJ2ME-Plus Java ME (J2ME) runtime for Gizlet OS, reusing io.gizlet.runtime-java8 with an SDL2 KMSDRM frontend. Fn opens the system menu."
+color = "#D96B27"
+
+[names]
+en = "FreeJ2ME-Plus Runtime"
+zh-CN = "FreeJ2ME-Plus 运行时"
+zh-TW = "FreeJ2ME-Plus 執行時期"
+ja = "FreeJ2ME-Plus ランタイム"
+ko = "FreeJ2ME-Plus 런타임"
+
+[descriptions]
+en = "Requires Gizlet OS 0.11.9 or later. Standalone FreeJ2ME-Plus Java ME (MIDP/J2ME) runtime with a native SDL2 KMSDRM frontend, reusing the shared OpenJDK 8 runtime (io.gizlet.runtime-java8). Fn opens the system menu."
+zh-CN = "需先升级到质子 OS 0.11.9 或更高版本。基于 FreeJ2ME-Plus 与原生 SDL2 KMSDRM 前端的 Java ME（J2ME）共享运行时，复用共享 OpenJDK 8 运行时（io.gizlet.runtime-java8）。Fn 打开系统菜单。"
+zh-TW = "需先升級至質子 OS 0.11.9 或更新版本。基於 FreeJ2ME-Plus 與原生 SDL2 KMSDRM 前端的 Java ME（J2ME）共享執行時期，重複使用共享 OpenJDK 8 執行環境（io.gizlet.runtime-java8）。Fn 開啟系統選單。"
+ja = "Gizlet OS 0.11.9 以降が必要です。共有 OpenJDK 8 ランタイム（io.gizlet.runtime-java8）を再利用し、ネイティブ SDL2 KMSDRM フロントエンドで動作する FreeJ2ME-Plus Java ME（J2ME）ランタイム。Fn でシステムメニューを開きます。"
+ko = "Gizlet OS 0.11.9 이상이 필요합니다. 공유 OpenJDK 8 런타임(io.gizlet.runtime-java8)을 재사용하고 네이티브 SDL2 KMSDRM 프론트엔드로 동작하는 FreeJ2ME-Plus Java ME(J2ME) 런타임. Fn으로 시스템 메뉴를 엽니다."
+
+[links]
+website = "https://github.com/TASEmulators/freej2me-plus"
+
+[[packages]]
+target = "aarch64-unknown-linux-gnu"
+tier = "lite"
+rootfs = "runtime.sqfs"
+entry = "bin/launch"
+runtimes = ["github.com/gizlet/runtime-java8"]

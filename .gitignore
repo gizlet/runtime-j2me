@@ -1,6 +1,6 @@
 dist/
 bazel-*
-build/
-.DS_Store
+*.tmp
 __pycache__/
 *.pyc
+.DS_Store
