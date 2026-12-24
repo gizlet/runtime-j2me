@@ -257,7 +257,9 @@ struct java_proc {
     int from_java; /* read fd <- Java stdout */
 };
 
-static void java_stop(struct java_proc *jp) {
+/* Stops and reaps the Java subprocess.
+ * Returns Java's exit code (0..255) if it exited on its own or after signal, or -1 if unknown. */
+static int java_stop(struct java_proc *jp, int graceful_wait_ms) {
     if (jp->to_java >= 0) {
         close(jp->to_java);
         jp->to_java = -1;
@@ -266,25 +268,50 @@ static void java_stop(struct java_proc *jp) {
         close(jp->from_java);
         jp->from_java = -1;
     }
+    int child_rc = -1;
     if (jp->pid > 0) {
-        kill(jp->pid, SIGTERM);
-        long long deadline = now_ms() + 1500;
         int status = 0;
-        for (;;) {
-            pid_t wp = waitpid(jp->pid, &status, WNOHANG);
-            if (wp == jp->pid || (wp < 0 && errno != EINTR)) {
-                break;
+        pid_t wp = waitpid(jp->pid, &status, WNOHANG);
+        if (wp != jp->pid) {
+            if (graceful_wait_ms > 0) {
+                long long g_deadline = now_ms() + graceful_wait_ms;
+                while (now_ms() < g_deadline) {
+                    wp = waitpid(jp->pid, &status, WNOHANG);
+                    if (wp == jp->pid || (wp < 0 && errno != EINTR)) {
+                        break;
+                    }
+                    struct timespec ts = { 0, 20000000L };
+                    nanosleep(&ts, NULL);
+                }
             }
-            if (now_ms() >= deadline) {
-                kill(jp->pid, SIGKILL);
-                while (waitpid(jp->pid, &status, 0) < 0 && errno == EINTR) {}
-                break;
+            if (wp != jp->pid && !(wp < 0 && errno != EINTR)) {
+                kill(jp->pid, SIGTERM);
+                long long deadline = now_ms() + 1500;
+                for (;;) {
+                    wp = waitpid(jp->pid, &status, WNOHANG);
+                    if (wp == jp->pid || (wp < 0 && errno != EINTR)) {
+                        break;
+                    }
+                    if (now_ms() >= deadline) {
+                        kill(jp->pid, SIGKILL);
+                        while ((wp = waitpid(jp->pid, &status, 0)) < 0 && errno == EINTR) {}
+                        break;
+                    }
+                    struct timespec ts = { 0, 20000000L };
+                    nanosleep(&ts, NULL);
+                }
             }
-            struct timespec ts = { 0, 20000000L };
-            nanosleep(&ts, NULL);
+        }
+        if (wp == jp->pid) {
+            if (WIFEXITED(status)) {
+                child_rc = WEXITSTATUS(status);
+            } else if (WIFSIGNALED(status)) {
+                child_rc = 128 + WTERMSIG(status);
+            }
         }
         jp->pid = -1;
     }
+    return child_rc;
 }
 
 static int java_start(struct java_proc *jp,
@@ -680,15 +707,15 @@ int main(int argc, char **argv) {
         }
         if (wait_for_ready(jp.from_java, 30000) != 0) {
             fprintf(stderr, "freej2me-sdl: failed or timed out waiting for +READY from FreeJ2ME-Plus\n");
-            java_stop(&jp);
-            exit_code = 1;
+            int jrc = java_stop(&jp, 200);
+            exit_code = (jrc > 0) ? jrc : 1;
             break;
         }
         if (send_initial_handshake(jp.to_java, save_dir, game_path,
                                    width, height, rotate, phone, fps, sound) != 0) {
             fprintf(stderr, "freej2me-sdl: failed initial handshake with FreeJ2ME-Plus\n");
-            java_stop(&jp);
-            exit_code = 1;
+            int jrc = java_stop(&jp, 200);
+            exit_code = (jrc > 0) ? jrc : 1;
             break;
         }
 
@@ -698,6 +725,8 @@ int main(int argc, char **argv) {
         memset(key_prev, 0, sizeof(key_prev));
 
         int want_restart = 0;
+        int io_error = 0;
+        int timed_out = 0;
         int frame_ms = (fps > 0) ? (1000 / fps) : 16;
         if (frame_ms < 4) frame_ms = 4;
 
@@ -778,17 +807,18 @@ int main(int argc, char **argv) {
             for (int k = 0; k < PHONE_KEYS; k++) {
                 if (key_state[k] != key_prev[k]) {
                     if (send_key_event(jp.to_java, k, key_state[k]) != 0) {
-                        g_quit = 1;
+                        if (!g_quit) io_error = 1;
                         break;
                     }
                     key_prev[k] = key_state[k];
                 }
             }
-            if (g_quit) break;
+            if (g_quit || io_error) break;
 
             /* Request a frame (0x0F) */
             uint8_t req[5] = { 0x0F, 0, 0, 0, 0 };
             if (write_all(jp.to_java, req, sizeof(req)) != 0) {
+                if (!g_quit) io_error = 1;
                 break;
             }
 
@@ -796,8 +826,11 @@ int main(int argc, char **argv) {
             uint8_t hdr[16];
             int found_sync = 0;
             for (int skip = 0; skip < 4096; skip++) {
+                errno = 0;
                 if (read_all_timeout(jp.from_java, &hdr[0], 1, 15000) != 0) {
                     if (!g_quit) {
+                        if (errno == ETIMEDOUT) timed_out = 1;
+                        io_error = 1;
                         fprintf(stderr, "freej2me-sdl: Java backend closed or timed out reading frame marker\n");
                     }
                     found_sync = -1;
@@ -816,8 +849,11 @@ int main(int argc, char **argv) {
                 }
                 break;
             }
+            errno = 0;
             if (read_all_timeout(jp.from_java, &hdr[1], 15, 15000) != 0) {
                 if (!g_quit) {
+                    if (errno == ETIMEDOUT) timed_out = 1;
+                    io_error = 1;
                     fprintf(stderr, "freej2me-sdl: Java backend closed or timed out reading frame header\n");
                 }
                 break;
@@ -837,7 +873,13 @@ int main(int argc, char **argv) {
             }
 
             size_t fbytes = (size_t)fw * (size_t)fh * 3;
+            errno = 0;
             if (read_all_timeout(jp.from_java, fb, fbytes, 15000) != 0) {
+                if (!g_quit) {
+                    if (errno == ETIMEDOUT) timed_out = 1;
+                    io_error = 1;
+                    fprintf(stderr, "freej2me-sdl: Java backend closed or timed out reading frame pixels\n");
+                }
                 break;
             }
 
@@ -887,10 +929,17 @@ int main(int argc, char **argv) {
             }
         }
 
-        java_stop(&jp);
+        int jrc = java_stop(&jp, (io_error && !timed_out) ? 500 : 0);
         if (want_restart) {
             restarts++;
             continue;
+        }
+        if (io_error && !g_quit && exit_code == 0) {
+            if (timed_out) {
+                exit_code = 1;
+            } else if (jrc != 0) {
+                exit_code = (jrc > 0) ? jrc : 1;
+            }
         }
         break;
     }

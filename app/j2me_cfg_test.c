@@ -117,6 +117,25 @@ static void test_input_and_save_config(void) {
     assert(symlink("/etc/passwd", cfg_path) == 0);
     assert(j2me_apply_save_config(dir, &cfg) != 0);
     unlink(cfg_path);
+
+    /* Hard-link replacement defense on unprivileged path: must replace via rename, never truncate target */
+    char ext_path[512];
+    snprintf(ext_path, sizeof(ext_path), "%s/external-victim.txt", dir);
+    FILE *vf = fopen(ext_path, "w");
+    assert(vf != NULL);
+    fputs("EXTERNAL_UNCHANGED", vf);
+    fclose(vf);
+    assert(link(ext_path, cfg_path) == 0);
+    assert(j2me_apply_save_config(dir, &cfg) == 0);
+    FILE *vcheck = fopen(ext_path, "r");
+    assert(vcheck != NULL);
+    char vbuf[64] = "";
+    size_t vn = fread(vbuf, 1, sizeof(vbuf) - 1, vcheck);
+    vbuf[vn] = '\0';
+    fclose(vcheck);
+    assert(strcmp(vbuf, "EXTERNAL_UNCHANGED") == 0);
+    unlink(ext_path);
+    unlink(cfg_path);
 }
 
 int main(void) {

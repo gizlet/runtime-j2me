@@ -721,10 +721,13 @@ int j2me_apply_save_config(const char *save_root, const struct j2me_input_cfg *c
         return -1;
     }
 
-    int fd = openat(j2me_cfg_fd, "input.cfg",
-                    O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0644);
-    close(j2me_cfg_fd);
+    char tmp_name[64];
+    snprintf(tmp_name, sizeof(tmp_name), ".input.cfg.tmp.%ld", (long)getpid());
+    unlinkat(j2me_cfg_fd, tmp_name, 0);
+    int fd = openat(j2me_cfg_fd, tmp_name,
+                    O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644);
     if (fd < 0) {
+        close(j2me_cfg_fd);
         return -1;
     }
 
@@ -746,5 +749,14 @@ int j2me_apply_save_config(const char *save_root, const struct j2me_input_cfg *c
                      cfg->btn_y);
     int rc = (n > 0 && (size_t)n < sizeof(body) && write_all_fd(fd, body, (size_t)n) == 0) ? 0 : -1;
     close(fd);
+    if (rc == 0) {
+        if (renameat(j2me_cfg_fd, tmp_name, j2me_cfg_fd, "input.cfg") != 0) {
+            rc = -1;
+        }
+    }
+    if (rc != 0) {
+        unlinkat(j2me_cfg_fd, tmp_name, 0);
+    }
+    close(j2me_cfg_fd);
     return rc;
 }
