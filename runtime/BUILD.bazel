@@ -1,0 +1,50 @@
+load("@gizlet_os//devops/bazel/debian:defs.bzl", "debian_rootfs")
+load(":defs.bzl", "forky_sysroot", "freej2me_build", "runtime_sqfs")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "defs.bzl",
+    "build_rootfs.sh",
+    "build_sysroot.sh",
+    "build_freej2me.sh",
+    "build_runtime.sh",
+])
+
+debian_rootfs(
+    name = "bookworm_rootfs",
+    bootstrap_busybox = "@debian_bookworm_arm64//:bootstrap/bin/busybox",
+    debs = "@debian_bookworm_arm64//:debs",
+    script = ":build_rootfs.sh",
+)
+
+forky_sysroot(
+    name = "forky_sysroot",
+    bootstrap_rootfs = ":bookworm_rootfs",
+    debs = "@debian_forky_j2me//:debs",
+    directories = ["dev", "proc", "sys", "tmp", "run", "in", "out"],
+    out = "forky-sysroot.sqfs",
+)
+
+freej2me_build(
+    name = "freej2me",
+    copyright_out = "freej2me-plus.copyright",
+    freej2me_src = "@freej2me_plus_src//file",
+    jar_out = "freej2me-sdl.jar",
+    patches = [
+        "//patches:gizlet_audio_and_io.patch",
+    ],
+    sdl_bin = "freej2me-sdl",
+    sdl_src = "//frontend:freej2me_sdl.c",
+    sysroot = ":forky_sysroot",
+)
+
+runtime_sqfs(
+    name = "runtime",
+    copyright_file = ":freej2me-plus.copyright",
+    jar_file = ":freej2me-sdl.jar",
+    launch_bin = "//app:launch",
+    out = "runtime.sqfs",
+    sdl_bin = ":freej2me-sdl",
+    sysroot = ":forky_sysroot",
+)
