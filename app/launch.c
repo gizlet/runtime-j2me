@@ -877,7 +877,7 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (strcmp(argv[1], "--version") == 0) {
-        printf("io.gizlet.runtime-j2me 0.1.0\n");
+        printf("io.gizlet.runtime-j2me 0.1.1\n");
         return 0;
     }
     if (strcmp(argv[1], "run") != 0) {
@@ -1098,7 +1098,6 @@ int main(int argc, char **argv) {
     const char *swap_ab_env = getenv("GIZLET_SWAP_AB");
     const char *sdl_vdrv = getenv("SDL_VIDEODRIVER");
     const char *sdl_adrv = getenv("SDL_AUDIODRIVER");
-    const char *sdl_gc = getenv("SDL_GAMECONTROLLERCONFIG");
     const char *dry_run_env = getenv("GIZLET_J2ME_DRY_RUN");
 
     struct j2me_input_cfg parsed_input;
@@ -1500,12 +1499,8 @@ int main(int argc, char **argv) {
 
     char *env_vdrv = NULL;
     char *env_adrv = NULL;
-    char *env_gc = NULL;
     if (asprintf(&env_vdrv, "SDL_VIDEODRIVER=%s", (sdl_vdrv && sdl_vdrv[0]) ? sdl_vdrv : "kmsdrm") < 0) _exit(1);
     if (asprintf(&env_adrv, "SDL_AUDIODRIVER=%s", (sdl_adrv && sdl_adrv[0]) ? sdl_adrv : "alsa") < 0) _exit(1);
-    if (sdl_gc && sdl_gc[0]) {
-        if (asprintf(&env_gc, "SDL_GAMECONTROLLERCONFIG=%s", sdl_gc) < 0) _exit(1);
-    }
 
     char *child_env[44];
     int ei = 0;
@@ -1536,9 +1531,9 @@ int main(int argc, char **argv) {
     if (access("/opt/java8/conf/fonts/fonts.conf", R_OK) == 0) {
         child_env[ei++] = "FONTCONFIG_FILE=/opt/java8/conf/fonts/fonts.conf";
     }
-    if (env_gc) {
-        child_env[ei++] = env_gc;
-    }
+    /* Never pass SDL_GAMECONTROLLERCONFIG: Gizlet OS v0.37.0+ (os#409) exposes a
+     * canonical Linux xpad Xbox 360 virtual gamepad (045e:028e) recognized natively
+     * by Runtime 1 SDL2, while logical remapping lives solely in input.cfg. */
     child_env[ei] = NULL;
 
     if (dry_run_env && strcmp(dry_run_env, "1") == 0) {

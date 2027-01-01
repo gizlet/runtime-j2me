@@ -11,14 +11,36 @@
 #define J2ME_MIN_DIM 64
 #define J2ME_MAX_DIM 1024
 
+#define J2ME_DEFAULT_DEADZONE_LEFT_PCT 20
+#define J2ME_DEFAULT_DEADZONE_RIGHT_PCT 18
+#define J2ME_CFG_POS_MAX 192
+
+enum j2me_gizlet_btn {
+    J2ME_BTN_UP = 0,
+    J2ME_BTN_DOWN,
+    J2ME_BTN_LEFT,
+    J2ME_BTN_RIGHT,
+    J2ME_BTN_A,
+    J2ME_BTN_B,
+    J2ME_BTN_X,
+    J2ME_BTN_Y,
+    J2ME_BTN_L1,
+    J2ME_BTN_R1,
+    J2ME_BTN_L2,
+    J2ME_BTN_R2,
+    J2ME_BTN_SELECT,
+    J2ME_BTN_START,
+    J2ME_BTN_L3,
+    J2ME_BTN_R3,
+    J2ME_BTN_COUNT
+};
+
 struct j2me_input_cfg {
     int swap_ab;
-    int deadzone_left_pct;  /* 5..90, default 25 */
-    int deadzone_right_pct; /* 5..90, default 25 */
-    char btn_a[32];         /* logical button name from gizlet input resolve */
-    char btn_b[32];
-    char btn_x[32];
-    char btn_y[32];
+    int deadzone_left_pct;  /* 0..90, default 20 (matches gizlet/device-input 0.2) */
+    int deadzone_right_pct; /* 0..90, default 18 (matches gizlet/device-input 0.18) */
+    /* Sanitized CSV of canonical physical positions per Gizlet button ("guide" excluded). */
+    char gamepad[J2ME_BTN_COUNT][J2ME_CFG_POS_MAX];
 };
 
 struct j2me_run_opts {
@@ -30,6 +52,10 @@ struct j2me_run_opts {
     int sound;     /* 1 = on, 0 = off */
     char scale[16]; /* "nearest" or "linear" */
 };
+
+/* Returns 1 if pos is one of the 16 bindable canonical gamepad position names
+ * (excluding "guide", which is strictly reserved for Gizlet OS), 0 otherwise. */
+int j2me_is_valid_gamepad_pos(const char *pos);
 
 /* Initialize run options to defaults. */
 void j2me_run_opts_default(struct j2me_run_opts *opts);

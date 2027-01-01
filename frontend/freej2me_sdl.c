@@ -20,36 +20,9 @@
 
 #include <SDL2/SDL.h>
 
-#define PHONE_KEYS 20
-#define MAX_LCD_DIM 1024
+#include "j2me_input.h"
 
-/* FreeJ2ME-Plus Libretro key indices (0..19):
- * 0:Up, 1:Down, 2:Left, 3:Right, 4:Num9, 5:Num7, 6:Num0, 7:Fire,
- * 8:RightSoft, 9:LeftSoft, 10:Num1, 11:Num3, 12:Star(*), 13:Pound(#),
- * 14:Num2, 15:Num4, 16:Num6, 17:Num8, 18:Num5, 19:CLR
- */
-enum phone_key {
-    PK_UP = 0,
-    PK_DOWN = 1,
-    PK_LEFT = 2,
-    PK_RIGHT = 3,
-    PK_NUM9 = 4,
-    PK_NUM7 = 5,
-    PK_NUM0 = 6,
-    PK_FIRE = 7,
-    PK_RSOFT = 8,
-    PK_LSOFT = 9,
-    PK_NUM1 = 10,
-    PK_NUM3 = 11,
-    PK_STAR = 12,
-    PK_POUND = 13,
-    PK_NUM2 = 14,
-    PK_NUM4 = 15,
-    PK_NUM6 = 16,
-    PK_NUM8 = 17,
-    PK_NUM5 = 18,
-    PK_CLR = 19,
-};
+#define MAX_LCD_DIM 1024
 
 static volatile sig_atomic_t g_quit = 0;
 
@@ -77,75 +50,98 @@ static long long now_ms(void) {
     return (long long)ts.tv_sec * 1000LL + (long long)(ts.tv_nsec / 1000000L);
 }
 
-struct input_cfg {
-    int swap_ab;
-    int deadzone_left; /* 0..32767 */
-    int sdl_btn_a;     /* SDL_GameControllerButton for logical A (Fire) */
-    int sdl_btn_b;     /* SDL_GameControllerButton for logical B (Num 0) */
-    int sdl_btn_x;     /* SDL_GameControllerButton for logical X (Num 9) */
-    int sdl_btn_y;     /* SDL_GameControllerButton for logical Y (Num 7) */
-};
-
-static int parse_sdl_button_name(const char *name, int fallback) {
-    if (!name || !name[0]) return fallback;
-    if (strcmp(name, "south") == 0) return SDL_CONTROLLER_BUTTON_A;
-    if (strcmp(name, "east") == 0) return SDL_CONTROLLER_BUTTON_B;
-    if (strcmp(name, "west") == 0) return SDL_CONTROLLER_BUTTON_X;
-    if (strcmp(name, "north") == 0) return SDL_CONTROLLER_BUTTON_Y;
-    if (strcmp(name, "left_shoulder") == 0) return SDL_CONTROLLER_BUTTON_LEFTSHOULDER;
-    if (strcmp(name, "right_shoulder") == 0) return SDL_CONTROLLER_BUTTON_RIGHTSHOULDER;
-    return fallback;
+/* Map SDL2 GameController buttons from Gizlet OS's canonical Linux xpad Xbox 360
+ * virtual gamepad (045e:028e, Microsoft X-Box 360 pad) to physical position indices.
+ * SDL_CONTROLLER_BUTTON_GUIDE (Fn) is strictly rejected (-1) and reserved for Gizlet OS. */
+static int sdl_button_to_phys_pos(SDL_GameControllerButton btn) {
+    switch (btn) {
+        case SDL_CONTROLLER_BUTTON_A: return J2ME_POS_SOUTH;
+        case SDL_CONTROLLER_BUTTON_B: return J2ME_POS_EAST;
+        case SDL_CONTROLLER_BUTTON_X: return J2ME_POS_WEST;
+        case SDL_CONTROLLER_BUTTON_Y: return J2ME_POS_NORTH;
+        case SDL_CONTROLLER_BUTTON_BACK: return J2ME_POS_BACK;
+        case SDL_CONTROLLER_BUTTON_START: return J2ME_POS_START;
+        case SDL_CONTROLLER_BUTTON_LEFTSTICK: return J2ME_POS_LEFT_STICK;
+        case SDL_CONTROLLER_BUTTON_RIGHTSTICK: return J2ME_POS_RIGHT_STICK;
+        case SDL_CONTROLLER_BUTTON_LEFTSHOULDER: return J2ME_POS_LEFT_SHOULDER;
+        case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER: return J2ME_POS_RIGHT_SHOULDER;
+        case SDL_CONTROLLER_BUTTON_DPAD_UP: return J2ME_POS_DPAD_UP;
+        case SDL_CONTROLLER_BUTTON_DPAD_DOWN: return J2ME_POS_DPAD_DOWN;
+        case SDL_CONTROLLER_BUTTON_DPAD_LEFT: return J2ME_POS_DPAD_LEFT;
+        case SDL_CONTROLLER_BUTTON_DPAD_RIGHT: return J2ME_POS_DPAD_RIGHT;
+        case SDL_CONTROLLER_BUTTON_GUIDE:
+        default:
+            return -1;
+    }
 }
 
-static void load_input_cfg(const char *path, struct input_cfg *cfg) {
-    cfg->swap_ab = 0;
-    cfg->deadzone_left = 8192; /* ~25% */
-    cfg->sdl_btn_a = SDL_CONTROLLER_BUTTON_B; /* Gizlet default: East = A (confirm) */
-    cfg->sdl_btn_b = SDL_CONTROLLER_BUTTON_A; /* Gizlet default: South = B (cancel) */
-    cfg->sdl_btn_x = SDL_CONTROLLER_BUTTON_Y; /* North = X */
-    cfg->sdl_btn_y = SDL_CONTROLLER_BUTTON_X; /* West = Y */
-    int has_explicit_ab = 0;
-    if (!path || !path[0]) {
+static void open_controller_if_new(SDL_GameController **controllers, int *n_controllers,
+                                   int max_controllers, int device_index) {
+    if (*n_controllers >= max_controllers || !SDL_IsGameController(device_index)) {
         return;
     }
-    FILE *f = fopen(path, "r");
-    if (!f) {
-        return;
-    }
-    char line[256];
-    while (fgets(line, sizeof(line), f)) {
-        char *eq = strchr(line, '=');
-        if (!eq) continue;
-        *eq = '\0';
-        char *val = eq + 1;
-        size_t vlen = strlen(val);
-        while (vlen > 0 && (val[vlen - 1] == '\n' || val[vlen - 1] == '\r')) {
-            val[--vlen] = '\0';
-        }
-        if (strcmp(line, "swap_ab") == 0) {
-            cfg->swap_ab = (atoi(val) != 0) ? 1 : 0;
-        } else if (strcmp(line, "deadzone_left_pct") == 0) {
-            int pct = atoi(val);
-            if (pct >= 5 && pct <= 90) {
-                cfg->deadzone_left = (pct * 32767) / 100;
+    SDL_JoystickID jid = SDL_JoystickGetDeviceInstanceID(device_index);
+    if (jid >= 0) {
+        for (int i = 0; i < *n_controllers; i++) {
+            SDL_Joystick *joy = SDL_GameControllerGetJoystick(controllers[i]);
+            if (joy && SDL_JoystickInstanceID(joy) == jid) {
+                return;
             }
-        } else if (strcmp(line, "btn_a") == 0) {
-            cfg->sdl_btn_a = parse_sdl_button_name(val, cfg->sdl_btn_a);
-            has_explicit_ab = 1;
-        } else if (strcmp(line, "btn_b") == 0) {
-            cfg->sdl_btn_b = parse_sdl_button_name(val, cfg->sdl_btn_b);
-            has_explicit_ab = 1;
-        } else if (strcmp(line, "btn_x") == 0) {
-            cfg->sdl_btn_x = parse_sdl_button_name(val, cfg->sdl_btn_x);
-        } else if (strcmp(line, "btn_y") == 0) {
-            cfg->sdl_btn_y = parse_sdl_button_name(val, cfg->sdl_btn_y);
         }
     }
-    fclose(f);
-    if (!has_explicit_ab && cfg->swap_ab) {
-        cfg->sdl_btn_a = SDL_CONTROLLER_BUTTON_A;
-        cfg->sdl_btn_b = SDL_CONTROLLER_BUTTON_B;
+    SDL_GameController *gc = SDL_GameControllerOpen(device_index);
+    if (gc) {
+        controllers[(*n_controllers)++] = gc;
     }
+}
+
+static void sample_controllers(SDL_GameController *const *controllers, int n_controllers,
+                               int deadzone_left, uint16_t *out_pos_mask, uint8_t out_stick[4]) {
+    static const SDL_GameControllerButton k_buttons[14] = {
+        SDL_CONTROLLER_BUTTON_A,
+        SDL_CONTROLLER_BUTTON_B,
+        SDL_CONTROLLER_BUTTON_X,
+        SDL_CONTROLLER_BUTTON_Y,
+        SDL_CONTROLLER_BUTTON_BACK,
+        SDL_CONTROLLER_BUTTON_START,
+        SDL_CONTROLLER_BUTTON_LEFTSTICK,
+        SDL_CONTROLLER_BUTTON_RIGHTSTICK,
+        SDL_CONTROLLER_BUTTON_LEFTSHOULDER,
+        SDL_CONTROLLER_BUTTON_RIGHTSHOULDER,
+        SDL_CONTROLLER_BUTTON_DPAD_UP,
+        SDL_CONTROLLER_BUTTON_DPAD_DOWN,
+        SDL_CONTROLLER_BUTTON_DPAD_LEFT,
+        SDL_CONTROLLER_BUTTON_DPAD_RIGHT,
+    };
+    uint16_t mask = 0;
+    uint8_t stick[4] = { 0, 0, 0, 0 };
+    for (int ci = 0; ci < n_controllers; ci++) {
+        SDL_GameController *gc = controllers[ci];
+        if (!gc) continue;
+        for (size_t bi = 0; bi < sizeof(k_buttons) / sizeof(k_buttons[0]); bi++) {
+            if (SDL_GameControllerGetButton(gc, k_buttons[bi])) {
+                int pos = sdl_button_to_phys_pos(k_buttons[bi]);
+                if (pos >= 0) {
+                    mask |= (uint16_t)(1u << pos);
+                }
+            }
+        }
+        if (SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_TRIGGERLEFT) > J2ME_TRIGGER_THRESHOLD) {
+            mask |= (uint16_t)(1u << J2ME_POS_LEFT_TRIGGER);
+        }
+        if (SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > J2ME_TRIGGER_THRESHOLD) {
+            mask |= (uint16_t)(1u << J2ME_POS_RIGHT_TRIGGER);
+        }
+        int16_t lx = SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_LEFTX);
+        int16_t ly = SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_LEFTY);
+        uint8_t c_stick[4];
+        j2me_input_stick_to_dir(lx, ly, deadzone_left, c_stick);
+        for (int d = 0; d < 4; d++) {
+            stick[d] |= c_stick[d];
+        }
+    }
+    *out_pos_mask = mask;
+    memcpy(out_stick, stick, sizeof(stick));
 }
 
 static int write_all(int fd, const void *buf, size_t len) {
@@ -504,31 +500,6 @@ static int map_keyboard_key(SDL_Keycode sym) {
     }
 }
 
-/* Map SDL_GameController buttons to FreeJ2ME phone keys.
- * SDL_CONTROLLER_BUTTON_GUIDE (Fn) is strictly ignored and reserved for Gizlet OS. */
-static int map_controller_button(Uint8 btn, const struct input_cfg *icfg) {
-    if (btn == SDL_CONTROLLER_BUTTON_GUIDE) {
-        return -1;
-    }
-    if ((int)btn == icfg->sdl_btn_a) return PK_FIRE;
-    if ((int)btn == icfg->sdl_btn_b) return PK_NUM0;
-    if ((int)btn == icfg->sdl_btn_x) return PK_NUM9;
-    if ((int)btn == icfg->sdl_btn_y) return PK_NUM7;
-    switch (btn) {
-        case SDL_CONTROLLER_BUTTON_DPAD_UP: return PK_UP;
-        case SDL_CONTROLLER_BUTTON_DPAD_DOWN: return PK_DOWN;
-        case SDL_CONTROLLER_BUTTON_DPAD_LEFT: return PK_LEFT;
-        case SDL_CONTROLLER_BUTTON_DPAD_RIGHT: return PK_RIGHT;
-        case SDL_CONTROLLER_BUTTON_BACK: return PK_LSOFT;
-        case SDL_CONTROLLER_BUTTON_START: return PK_RSOFT;
-        case SDL_CONTROLLER_BUTTON_LEFTSHOULDER: return PK_NUM1;
-        case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER: return PK_NUM3;
-        case SDL_CONTROLLER_BUTTON_LEFTSTICK: return PK_NUM5;
-        case SDL_CONTROLLER_BUTTON_RIGHTSTICK: return PK_CLR;
-        default: return -1;
-    }
-}
-
 static SDL_Rect compute_dest_rect(int disp_w, int disp_h, int src_w, int src_h, int angle) {
     double eff_w = (angle == 90 || angle == 270) ? (double)src_h : (double)src_w;
     double eff_h = (angle == 90 || angle == 270) ? (double)src_w : (double)src_h;
@@ -623,8 +594,8 @@ int main(int argc, char **argv) {
 
     install_signals();
 
-    struct input_cfg icfg;
-    load_input_cfg(input_cfg_path, &icfg);
+    struct j2me_input_map icfg;
+    (void)j2me_input_map_load_file(input_cfg_path, &icfg);
 
     SDL_Window *window = NULL;
     SDL_Renderer *renderer = NULL;
@@ -674,12 +645,7 @@ int main(int argc, char **argv) {
 
         int n_joys = SDL_NumJoysticks();
         for (int i = 0; i < n_joys && n_controllers < 8; i++) {
-            if (SDL_IsGameController(i)) {
-                SDL_GameController *gc = SDL_GameControllerOpen(i);
-                if (gc) {
-                    controllers[n_controllers++] = gc;
-                }
-            }
+            open_controller_if_new(controllers, &n_controllers, 8, i);
         }
     }
 
@@ -719,10 +685,12 @@ int main(int argc, char **argv) {
             break;
         }
 
-        uint8_t key_state[PHONE_KEYS];
-        uint8_t key_prev[PHONE_KEYS];
+        uint8_t key_state[J2ME_PHONE_KEYS];
+        uint8_t key_prev[J2ME_PHONE_KEYS];
+        uint8_t kb_held[J2ME_PHONE_KEYS];
         memset(key_state, 0, sizeof(key_state));
         memset(key_prev, 0, sizeof(key_prev));
+        memset(kb_held, 0, sizeof(kb_held));
 
         int want_restart = 0;
         int io_error = 0;
@@ -734,6 +702,15 @@ int main(int argc, char **argv) {
             long long t0 = now_ms();
 
             if (!no_sdl) {
+                uint8_t kb_tap[J2ME_PHONE_KEYS];
+                uint8_t kb_active[J2ME_PHONE_KEYS];
+                uint16_t pad_tap_mask = 0;
+                uint16_t pad_held_mask = 0;
+                uint8_t stick_tap[4] = { 0, 0, 0, 0 };
+                uint8_t stick_held[4] = { 0, 0, 0, 0 };
+                uint8_t stick_active[4];
+                memset(kb_tap, 0, sizeof(kb_tap));
+
                 SDL_Event ev;
                 while (SDL_PollEvent(&ev)) {
                     switch (ev.type) {
@@ -748,40 +725,40 @@ int main(int argc, char **argv) {
                                 break;
                             }
                             int pk = map_keyboard_key(ev.key.keysym.sym);
-                            if (pk >= 0 && pk < PHONE_KEYS) {
-                                key_state[pk] = (uint8_t)down;
+                            if (pk >= 0 && pk < J2ME_PHONE_KEYS) {
+                                kb_held[pk] = (uint8_t)down;
+                                if (down) kb_tap[pk] = 1;
                             }
                             break;
                         }
-                        case SDL_CONTROLLERBUTTONDOWN:
-                        case SDL_CONTROLLERBUTTONUP: {
-                            int down = (ev.type == SDL_CONTROLLERBUTTONDOWN) ? 1 : 0;
-                            int pk = map_controller_button(ev.cbutton.button, &icfg);
-                            if (pk >= 0 && pk < PHONE_KEYS) {
-                                key_state[pk] = (uint8_t)down;
+                        case SDL_CONTROLLERBUTTONDOWN: {
+                            int pos = sdl_button_to_phys_pos((SDL_GameControllerButton)ev.cbutton.button);
+                            if (pos >= 0) {
+                                pad_tap_mask |= (uint16_t)(1u << pos);
                             }
                             break;
                         }
                         case SDL_CONTROLLERAXISMOTION: {
                             int dz = icfg.deadzone_left;
                             if (ev.caxis.axis == SDL_CONTROLLER_AXIS_LEFTX) {
-                                key_state[PK_NUM4] = (ev.caxis.value < -dz) ? 1 : 0;
-                                key_state[PK_NUM6] = (ev.caxis.value > dz) ? 1 : 0;
+                                if (ev.caxis.value < -dz) stick_tap[2] = 1;
+                                if (ev.caxis.value > dz) stick_tap[3] = 1;
                             } else if (ev.caxis.axis == SDL_CONTROLLER_AXIS_LEFTY) {
-                                key_state[PK_NUM2] = (ev.caxis.value < -dz) ? 1 : 0;
-                                key_state[PK_NUM8] = (ev.caxis.value > dz) ? 1 : 0;
+                                if (ev.caxis.value < -dz) stick_tap[0] = 1;
+                                if (ev.caxis.value > dz) stick_tap[1] = 1;
                             } else if (ev.caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERLEFT) {
-                                key_state[PK_STAR] = (ev.caxis.value > 16384) ? 1 : 0;
+                                if (ev.caxis.value > J2ME_TRIGGER_THRESHOLD) {
+                                    pad_tap_mask |= (uint16_t)(1u << J2ME_POS_LEFT_TRIGGER);
+                                }
                             } else if (ev.caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERRIGHT) {
-                                key_state[PK_POUND] = (ev.caxis.value > 16384) ? 1 : 0;
+                                if (ev.caxis.value > J2ME_TRIGGER_THRESHOLD) {
+                                    pad_tap_mask |= (uint16_t)(1u << J2ME_POS_RIGHT_TRIGGER);
+                                }
                             }
                             break;
                         }
                         case SDL_CONTROLLERDEVICEADDED: {
-                            if (n_controllers < 8 && SDL_IsGameController(ev.cdevice.which)) {
-                                SDL_GameController *gc = SDL_GameControllerOpen(ev.cdevice.which);
-                                if (gc) controllers[n_controllers++] = gc;
-                            }
+                            open_controller_if_new(controllers, &n_controllers, 8, ev.cdevice.which);
                             break;
                         }
                         case SDL_CONTROLLERDEVICEREMOVED: {
@@ -800,11 +777,23 @@ int main(int argc, char **argv) {
                             break;
                     }
                 }
+
+                sample_controllers(controllers, n_controllers, icfg.deadzone_left,
+                                   &pad_held_mask, stick_held);
+                for (int k = 0; k < J2ME_PHONE_KEYS; k++) {
+                    kb_active[k] = (uint8_t)(kb_held[k] | kb_tap[k]);
+                }
+                for (int d = 0; d < 4; d++) {
+                    stick_active[d] = (uint8_t)(stick_held[d] | stick_tap[d]);
+                }
+                j2me_input_resolve_frame(&icfg, kb_active,
+                                         (uint16_t)(pad_held_mask | pad_tap_mask),
+                                         stick_active, key_state);
             }
 
             if (g_quit) break;
 
-            for (int k = 0; k < PHONE_KEYS; k++) {
+            for (int k = 0; k < J2ME_PHONE_KEYS; k++) {
                 if (key_state[k] != key_prev[k]) {
                     if (send_key_event(jp.to_java, k, key_state[k]) != 0) {
                         if (!g_quit) io_error = 1;

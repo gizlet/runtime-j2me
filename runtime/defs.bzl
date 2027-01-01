@@ -160,8 +160,9 @@ def _freej2me_build_impl(ctx):
     inputs = {
         ctx.file.script: "build_freej2me.sh",
         ctx.file.freej2me_src: "freej2me-plus.tar.gz",
-        ctx.file.sdl_src: "freej2me_sdl.c",
     }
+    for f in ctx.files.sdl_srcs:
+        inputs[f] = "sdl/" + f.basename
     for idx, p in enumerate(ctx.files.patches):
         inputs[p] = "patches/%s_%s" % (("0" + str(idx))[-2:], p.basename)
     krun_action(
@@ -196,7 +197,7 @@ freej2me_build = rule(
     attrs = KRUN_ATTRS | {
         "sysroot": attr.label(mandatory = True, allow_single_file = [".sqfs"]),
         "freej2me_src": attr.label(mandatory = True, allow_single_file = [".tar.gz"]),
-        "sdl_src": attr.label(mandatory = True, allow_single_file = [".c"]),
+        "sdl_srcs": attr.label_list(mandatory = True, allow_files = [".c", ".h"]),
         "patches": attr.label_list(allow_files = [".patch"]),
         "script": attr.label(default = Label(":build_freej2me.sh"), allow_single_file = True),
         "jar_out": attr.output(mandatory = True),
