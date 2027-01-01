@@ -35,7 +35,11 @@ freej2me_build(
         "//patches:gizlet_audio_and_io.patch",
     ],
     sdl_bin = "freej2me-sdl",
-    sdl_src = "//frontend:freej2me_sdl.c",
+    sdl_srcs = [
+        "//frontend:freej2me_sdl.c",
+        "//frontend:j2me_input.c",
+        "//frontend:j2me_input.h",
+    ],
     sysroot = ":forky_sysroot",
 )
 

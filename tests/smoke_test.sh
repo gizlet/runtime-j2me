@@ -54,6 +54,11 @@ if readelf -l "$RT/bin/launch" | grep -q INTERP; then
     exit 1
 fi
 [ -x "$RT/bin/launch" ] || { echo "FAIL: bin/launch is not executable" >&2; exit 1; }
+ver_out=$("$RT/bin/launch" --version)
+[ "$ver_out" = "io.gizlet.runtime-j2me 0.1.1" ] || {
+    echo "FAIL: unexpected bin/launch --version output: $ver_out" >&2
+    exit 1
+}
 
 needed=$(readelf -d "$RT/usr/lib/freej2me/freej2me-sdl" | grep '(NEEDED)' || true)
 echo "  NEEDED in freej2me-sdl:"
@@ -146,6 +151,77 @@ assert checked > 0
 ' "$MOCK_RT1/lib/" <<<"$out"
 echo "PASS: freej2me-sdl resolves all dynamic symbols strictly from Runtime 1"
 
+echo "=== [3b/5] Verify SDL2 GameController subsystem works cleanly without SDL_GAMECONTROLLERCONFIG ==="
+cat <<'EOF' > /tmp/sdl_xpad_probe.c
+#include <SDL2/SDL.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+int main(void) {
+    SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+    if (SDL_Init(SDL_INIT_GAMECONTROLLER | SDL_INIT_JOYSTICK) < 0) {
+        fprintf(stderr, "FAIL: SDL_Init(GAMECONTROLLER|JOYSTICK): %s\n", SDL_GetError());
+        return 1;
+    }
+    int idx = SDL_JoystickAttachVirtual(SDL_JOYSTICK_TYPE_GAMECONTROLLER, 6, 15, 0);
+    if (idx < 0) {
+        fprintf(stderr, "FAIL: SDL_JoystickAttachVirtual: %s\n", SDL_GetError());
+        SDL_Quit();
+        return 1;
+    }
+    if (!SDL_IsGameController(idx)) {
+        fprintf(stderr, "FAIL: virtual controller at index %d not recognized as GameController\n", idx);
+        SDL_Quit();
+        return 1;
+    }
+    SDL_GameController *gc = SDL_GameControllerOpen(idx);
+    if (!gc) {
+        fprintf(stderr, "FAIL: SDL_GameControllerOpen: %s\n", SDL_GetError());
+        SDL_Quit();
+        return 1;
+    }
+    SDL_Joystick *joy = SDL_GameControllerGetJoystick(gc);
+    SDL_JoystickSetVirtualButton(joy, SDL_CONTROLLER_BUTTON_A, SDL_PRESSED);
+    SDL_JoystickSetVirtualButton(joy, SDL_CONTROLLER_BUTTON_B, SDL_PRESSED);
+    SDL_JoystickSetVirtualButton(joy, SDL_CONTROLLER_BUTTON_X, SDL_PRESSED);
+    SDL_JoystickSetVirtualButton(joy, SDL_CONTROLLER_BUTTON_Y, SDL_PRESSED);
+    SDL_JoystickSetVirtualButton(joy, SDL_CONTROLLER_BUTTON_BACK, SDL_PRESSED);
+    SDL_JoystickSetVirtualButton(joy, SDL_CONTROLLER_BUTTON_START, SDL_PRESSED);
+    SDL_JoystickSetVirtualAxis(joy, SDL_CONTROLLER_AXIS_TRIGGERLEFT, 30000);
+    SDL_JoystickSetVirtualAxis(joy, SDL_CONTROLLER_AXIS_TRIGGERRIGHT, 30000);
+    SDL_GameControllerUpdate();
+
+    if (!SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_A) ||
+        !SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_B) ||
+        !SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_X) ||
+        !SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_Y) ||
+        !SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_BACK) ||
+        !SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_START) ||
+        SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_TRIGGERLEFT) <= 16384 ||
+        SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) <= 16384) {
+        fprintf(stderr, "FAIL: virtual GameController state mismatch without SDL_GAMECONTROLLERCONFIG\n");
+        SDL_GameControllerClose(gc);
+        SDL_Quit();
+        return 1;
+    }
+    SDL_GameControllerClose(gc);
+    SDL_JoystickDetachVirtual(idx);
+    SDL_Quit();
+    printf("  virtual SDL2 GameController state check OK (no SDL_GAMECONTROLLERCONFIG)\n");
+    return 0;
+}
+EOF
+sdl_probe_cflags=$(pkgconf --cflags sdl2)
+# shellcheck disable=SC2086
+gcc -std=c11 -O2 -Wall -Wextra -Werror $sdl_probe_cflags /tmp/sdl_xpad_probe.c -o /tmp/sdl_xpad_probe -Wl,--as-needed -lSDL2
+env -u SDL_GAMECONTROLLERCONFIG -u SDL_GAMECONTROLLERCONFIG_FILE \
+    "$MOCK_RT1/lib/ld-linux-aarch64.so.1" \
+    --inhibit-cache \
+    --library-path "$MOCK_RT1/lib:/usr/lib/aarch64-linux-gnu" \
+    /tmp/sdl_xpad_probe
+rm -f /tmp/sdl_xpad_probe /tmp/sdl_xpad_probe.c
+echo "PASS: SDL2 GameController works cleanly without SDL_GAMECONTROLLERCONFIG"
+
 echo "=== [4/5] End-to-end headless J2ME pipeline test (synthetic MIDlet .jar + .jad, silent audio fallback) ==="
 E2E=/tmp/e2e-midlet
 rm -rf "$E2E"
@@ -215,6 +291,15 @@ printf '%s\n' "$jar_e2e_out" | grep -q 'FRAMES_OK count=3 width=240 height=320' 
 [ -d "$E2E/save-jar/freej2me_system" ] || { echo "FAIL: missing freej2me_system in save dir" >&2; exit 1; }
 [ -d "$E2E/save-jar/config" ] || { echo "FAIL: missing config in save dir" >&2; exit 1; }
 
+cat <<'EOF' > "$E2E/input.cfg"
+swap_ab=1
+deadzone_left_pct=20
+deadzone_right_pct=18
+btn_a=south
+btn_b=east
+btn_x=north
+btn_y=west
+EOF
 jad_e2e_out=$(HOME="$E2E/save-jad" XDG_CACHE_HOME="$E2E/save-jad/.cache" SDL_VIDEODRIVER=dummy \
     "$MOCK_RT1/lib/ld-linux-aarch64.so.1" \
     --inhibit-cache \
@@ -224,6 +309,7 @@ jad_e2e_out=$(HOME="$E2E/save-jad" XDG_CACHE_HOME="$E2E/save-jad/.cache" SDL_VID
     --jar="$RT/usr/share/freej2me/freej2me-sdl.jar" \
     --game="$E2E/game/smoke.jad" \
     --save="$E2E/save-jad" \
+    --input-cfg="$E2E/input.cfg" \
     --width=176 --height=220 --rotate=90 --sound=1 --headless-frames=2)
 echo "  e2e (.jad): $jad_e2e_out"
 printf '%s\n' "$jad_e2e_out" | grep -q 'FRAMES_OK count=2 width=176 height=220' || {
@@ -254,10 +340,22 @@ if [ "${1:-}" = "input" ] && [ "${2:-}" = "resolve" ] && [ "${3:-}" = "--sh" ]; 
 GIZLET_INPUT_VERSION=1
 GIZLET_INPUT_FROM_FILE=1
 GIZLET_SWAP_AB_RESOLVED=1
+GIZLET_GAMEPAD_UP=dpad_up
+GIZLET_GAMEPAD_DOWN=dpad_down
+GIZLET_GAMEPAD_LEFT=dpad_left
+GIZLET_GAMEPAD_RIGHT=dpad_right
 GIZLET_GAMEPAD_A=south
 GIZLET_GAMEPAD_B=east
 GIZLET_GAMEPAD_X=north
 GIZLET_GAMEPAD_Y=west
+GIZLET_GAMEPAD_L1=left_shoulder
+GIZLET_GAMEPAD_R1=right_shoulder
+GIZLET_GAMEPAD_L2=left_trigger,guide
+GIZLET_GAMEPAD_R2=right_trigger
+GIZLET_GAMEPAD_SELECT=back
+GIZLET_GAMEPAD_START=start
+GIZLET_GAMEPAD_L3=left_stick
+GIZLET_GAMEPAD_R3=right_stick
 GIZLET_DEADZONE_LEFT=0.33
 GIZLET_DEADZONE_RIGHT=0.2
 OUT
@@ -318,10 +416,35 @@ printf '%s\n' "$dry_ovr" | grep -q 'java8_ok=1 java8_ro=1' || {
     exit 1
 }
 
-# Verify input.cfg written cleanly without Guide/Fn
+# Verify all 16 resolved bindings written cleanly to input.cfg without Guide/Fn
 [ -d "$FAKE_SAVE/work" ] || { echo "FAIL: missing work dir in --save" >&2; exit 1; }
-grep -Fxq 'swap_ab=1' "$FAKE_SAVE/config/freej2me/input.cfg" || { echo "FAIL: swap_ab mismatch" >&2; exit 1; }
-grep -Fxq 'deadzone_left_pct=33' "$FAKE_SAVE/config/freej2me/input.cfg" || { echo "FAIL: deadzone mismatch" >&2; exit 1; }
+for expected_cfg in \
+    'swap_ab=1' \
+    'deadzone_left_pct=33' \
+    'deadzone_right_pct=20' \
+    'btn_up=dpad_up' \
+    'btn_down=dpad_down' \
+    'btn_left=dpad_left' \
+    'btn_right=dpad_right' \
+    'btn_a=south' \
+    'btn_b=east' \
+    'btn_x=north' \
+    'btn_y=west' \
+    'btn_l1=left_shoulder' \
+    'btn_r1=right_shoulder' \
+    'btn_l2=left_trigger' \
+    'btn_r2=right_trigger' \
+    'btn_select=back' \
+    'btn_start=start' \
+    'btn_l3=left_stick' \
+    'btn_r3=right_stick'
+do
+    grep -Fxq "$expected_cfg" "$FAKE_SAVE/config/freej2me/input.cfg" || {
+        echo "FAIL: missing '$expected_cfg' in input.cfg:" >&2
+        cat "$FAKE_SAVE/config/freej2me/input.cfg" >&2
+        exit 1
+    }
+done
 if grep -qi 'guide' "$FAKE_SAVE/config/freej2me/input.cfg"; then
     echo "FAIL: guide leaked into input.cfg" >&2
     exit 1
@@ -532,8 +655,14 @@ pw_env_out=$(PATH="$FAKE_BIN:$PATH" \
     GIZLET_RUNNER_ROOT="$RT" \
     GIZLET_RUNTIME_1="$MOCK_RT1" \
     GIZLET_RUNTIMES_JSON="$RUNTIMES_JSON_ID" \
+    SDL_GAMECONTROLLERCONFIG="19000000010000008811000088010000,r36s_Gamepad,a:b1,b:b0,x:b2,y:b3,platform:Linux," \
     GIZLET_J2ME_DRY_RUN=env \
     "$RT/bin/launch" run --dir="$FAKE_GAME" --entry=game.jar --save="$PW_ENV_SAVE")
+if printf '%s\n' "$pw_env_out" | grep -q '^ENV SDL_GAMECONTROLLERCONFIG='; then
+    echo "FAIL: legacy SDL_GAMECONTROLLERCONFIG leaked into child_env:" >&2
+    printf '%s\n' "$pw_env_out" >&2
+    exit 1
+fi
 for expected_env in \
     'ENV JAVA_HOME=/opt/java8' \
     'ENV PATH=/opt/java8/bin:/usr/lib/freej2me:/usr/bin:/bin' \

@@ -577,15 +577,91 @@ int j2me_resolve_java8_root(const char *override_env,
 
 /* ---------------- gizlet input resolve --sh parser ---------------- */
 
+static const char *const k_valid_gamepad_positions[16] = {
+    "south",
+    "east",
+    "west",
+    "north",
+    "back",
+    "start",
+    "left_stick",
+    "right_stick",
+    "left_shoulder",
+    "right_shoulder",
+    "dpad_up",
+    "dpad_down",
+    "dpad_left",
+    "dpad_right",
+    "left_trigger",
+    "right_trigger",
+};
+
+static int gamepad_pos_index(const char *pos) {
+    if (!pos || !pos[0]) {
+        return -1;
+    }
+    for (int i = 0; i < 16; i++) {
+        if (strcmp(pos, k_valid_gamepad_positions[i]) == 0) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+int j2me_is_valid_gamepad_pos(const char *pos) {
+    return gamepad_pos_index(pos) >= 0 ? 1 : 0;
+}
+
+struct gizlet_btn_meta {
+    const char *env_suffix;
+    const char *cfg_key;
+    const char *default_pos;
+};
+
+static const struct gizlet_btn_meta k_gizlet_btn_meta[J2ME_BTN_COUNT] = {
+    {"UP",     "btn_up",     "dpad_up"},
+    {"DOWN",   "btn_down",   "dpad_down"},
+    {"LEFT",   "btn_left",   "dpad_left"},
+    {"RIGHT",  "btn_right",  "dpad_right"},
+    {"A",      "btn_a",      "east"},
+    {"B",      "btn_b",      "south"},
+    {"X",      "btn_x",      "north"},
+    {"Y",      "btn_y",      "west"},
+    {"L1",     "btn_l1",     "left_shoulder"},
+    {"R1",     "btn_r1",     "right_shoulder"},
+    {"L2",     "btn_l2",     "left_trigger"},
+    {"R2",     "btn_r2",     "right_trigger"},
+    {"SELECT", "btn_select", "back"},
+    {"START",  "btn_start",  "start"},
+    {"L3",     "btn_l3",     "left_stick"},
+    {"R3",     "btn_r3",     "right_stick"},
+};
+
 static void trim_shell_val(const char *raw, char *out, size_t cap) {
+    if (!out || cap == 0) {
+        return;
+    }
     while (*raw == ' ' || *raw == '\t') raw++;
     size_t len = strlen(raw);
     while (len > 0 && (raw[len - 1] == '\n' || raw[len - 1] == '\r' ||
                        raw[len - 1] == ' ' || raw[len - 1] == '\t')) {
         len--;
     }
-    if (len >= 2 && ((raw[0] == '\'' && raw[len - 1] == '\'') ||
-                     (raw[0] == '"' && raw[len - 1] == '"'))) {
+    if (len >= 2 && raw[0] == '\'' && raw[len - 1] == '\'') {
+        size_t j = 0;
+        for (size_t i = 1; i + 1 < len && j + 1 < cap; i++) {
+            if (raw[i] == '\'' && i + 4 <= len - 1 &&
+                raw[i + 1] == '\\' && raw[i + 2] == '\'' && raw[i + 3] == '\'') {
+                out[j++] = '\'';
+                i += 3;
+            } else {
+                out[j++] = raw[i];
+            }
+        }
+        out[j] = '\0';
+        return;
+    }
+    if (len >= 2 && raw[0] == '"' && raw[len - 1] == '"') {
         raw++;
         len -= 2;
     }
@@ -594,13 +670,85 @@ static void trim_shell_val(const char *raw, char *out, size_t cap) {
     out[len] = '\0';
 }
 
+static void sanitize_gamepad_csv(const char *raw, char *out, size_t out_cap) {
+    if (!out || out_cap == 0) {
+        return;
+    }
+    out[0] = '\0';
+    if (!raw || !raw[0]) {
+        return;
+    }
+
+    unsigned int seen_mask = 0;
+    size_t pos = 0;
+    const char *p = raw;
+    while (*p) {
+        const char *comma = strchr(p, ',');
+        const char *seg_start = p;
+        const char *seg_end = comma ? comma : (p + strlen(p));
+        while (seg_start < seg_end && (*seg_start == ' ' || *seg_start == '\t')) {
+            seg_start++;
+        }
+        while (seg_end > seg_start && (seg_end[-1] == ' ' || seg_end[-1] == '\t')) {
+            seg_end--;
+        }
+        size_t seg_len = (size_t)(seg_end - seg_start);
+        if (seg_len > 0 && seg_len < 32) {
+            char tok[32];
+            memcpy(tok, seg_start, seg_len);
+            tok[seg_len] = '\0';
+            int idx = gamepad_pos_index(tok);
+            if (idx >= 0 && (seen_mask & (1u << idx)) == 0) {
+                const char *canon = k_valid_gamepad_positions[idx];
+                size_t clen = strlen(canon);
+                size_t need = (pos > 0 ? 1u : 0u) + clen;
+                if (pos + need < out_cap) {
+                    if (pos > 0) {
+                        out[pos++] = ',';
+                    }
+                    memcpy(out + pos, canon, clen);
+                    pos += clen;
+                    out[pos] = '\0';
+                    seen_mask |= (1u << idx);
+                }
+            }
+        }
+        if (!comma) {
+            break;
+        }
+        p = comma + 1;
+    }
+}
+
 static int parse_deadzone_pct(const char *val, int fallback) {
-    if (!val || !val[0]) return fallback;
+    if (!val || !val[0]) {
+        return fallback;
+    }
+    int saw_digit = 0;
+    int saw_dot = 0;
+    for (const char *p = val; *p; p++) {
+        if (isdigit((unsigned char)*p)) {
+            saw_digit = 1;
+        } else if (*p == '.' && !saw_dot) {
+            saw_dot = 1;
+        } else {
+            return fallback;
+        }
+    }
+    if (!saw_digit) {
+        return fallback;
+    }
     char *end = NULL;
+    errno = 0;
     double d = strtod(val, &end);
-    if (end == val || d <= 0.0) return fallback;
-    int pct = (d <= 1.0) ? (int)(d * 100.0 + 0.5) : (int)(d + 0.5);
-    if (pct < 5) pct = 5;
+    if (errno != 0 || end == val || *end != '\0' || !(d >= 0.0)) {
+        return fallback;
+    }
+    if (d >= 0.9) {
+        return 90;
+    }
+    int pct = (int)(d * 100.0 + 0.5);
+    if (pct < 0) pct = 0;
     if (pct > 90) pct = 90;
     return pct;
 }
@@ -608,17 +756,26 @@ static int parse_deadzone_pct(const char *val, int fallback) {
 void j2me_parse_input_sh(const char *input_sh, const char *swap_ab_env,
                          struct j2me_input_cfg *cfg) {
     memset(cfg, 0, sizeof(*cfg));
-    cfg->swap_ab = (swap_ab_env && strcmp(swap_ab_env, "1") == 0) ? 1 : 0;
-    cfg->deadzone_left_pct = 25;
-    cfg->deadzone_right_pct = 25;
-    snprintf(cfg->btn_a, sizeof(cfg->btn_a), "%s", cfg->swap_ab ? "south" : "east");
-    snprintf(cfg->btn_b, sizeof(cfg->btn_b), "%s", cfg->swap_ab ? "east" : "south");
-    snprintf(cfg->btn_x, sizeof(cfg->btn_x), "north");
-    snprintf(cfg->btn_y, sizeof(cfg->btn_y), "west");
+    cfg->swap_ab = 0;
+    cfg->deadzone_left_pct = J2ME_DEFAULT_DEADZONE_LEFT_PCT;
+    cfg->deadzone_right_pct = J2ME_DEFAULT_DEADZONE_RIGHT_PCT;
+    for (int i = 0; i < J2ME_BTN_COUNT; i++) {
+        snprintf(cfg->gamepad[i], sizeof(cfg->gamepad[i]), "%s", k_gizlet_btn_meta[i].default_pos);
+    }
 
     if (!input_sh || !input_sh[0]) {
+        if (swap_ab_env && strcmp(swap_ab_env, "1") == 0) {
+            cfg->swap_ab = 1;
+            snprintf(cfg->gamepad[J2ME_BTN_A], sizeof(cfg->gamepad[J2ME_BTN_A]), "south");
+            snprintf(cfg->gamepad[J2ME_BTN_B], sizeof(cfg->gamepad[J2ME_BTN_B]), "east");
+        }
         return;
     }
+
+    int seen_swap_resolved = 0;
+    int swap_resolved = 0;
+    int seen_a = 0;
+    int seen_b = 0;
 
     const char *p = input_sh;
     while (*p) {
@@ -636,24 +793,44 @@ void j2me_parse_input_sh(const char *input_sh, const char *swap_ab_env,
         char *eq = strchr(s, '=');
         if (!eq) continue;
         *eq = '\0';
-        char val[128];
+        char val[256];
         trim_shell_val(eq + 1, val, sizeof(val));
 
         if (strcmp(s, "GIZLET_SWAP_AB_RESOLVED") == 0) {
-            cfg->swap_ab = (strcmp(val, "1") == 0) ? 1 : 0;
+            seen_swap_resolved = 1;
+            swap_resolved = (strcmp(val, "1") == 0) ? 1 : 0;
         } else if (strcmp(s, "GIZLET_DEADZONE_LEFT") == 0) {
             cfg->deadzone_left_pct = parse_deadzone_pct(val, cfg->deadzone_left_pct);
         } else if (strcmp(s, "GIZLET_DEADZONE_RIGHT") == 0) {
             cfg->deadzone_right_pct = parse_deadzone_pct(val, cfg->deadzone_right_pct);
-        } else if (strcmp(s, "GIZLET_GAMEPAD_A") == 0 && val[0] && strcmp(val, "guide") != 0) {
-            snprintf(cfg->btn_a, sizeof(cfg->btn_a), "%.*s", (int)(sizeof(cfg->btn_a) - 1), val);
-        } else if (strcmp(s, "GIZLET_GAMEPAD_B") == 0 && val[0] && strcmp(val, "guide") != 0) {
-            snprintf(cfg->btn_b, sizeof(cfg->btn_b), "%.*s", (int)(sizeof(cfg->btn_b) - 1), val);
-        } else if (strcmp(s, "GIZLET_GAMEPAD_X") == 0 && val[0] && strcmp(val, "guide") != 0) {
-            snprintf(cfg->btn_x, sizeof(cfg->btn_x), "%.*s", (int)(sizeof(cfg->btn_x) - 1), val);
-        } else if (strcmp(s, "GIZLET_GAMEPAD_Y") == 0 && val[0] && strcmp(val, "guide") != 0) {
-            snprintf(cfg->btn_y, sizeof(cfg->btn_y), "%.*s", (int)(sizeof(cfg->btn_y) - 1), val);
+        } else if (strncmp(s, "GIZLET_GAMEPAD_", 15) == 0) {
+            const char *sfx = s + 15;
+            for (int i = 0; i < J2ME_BTN_COUNT; i++) {
+                if (strcmp(sfx, k_gizlet_btn_meta[i].env_suffix) == 0) {
+                    sanitize_gamepad_csv(val, cfg->gamepad[i], sizeof(cfg->gamepad[i]));
+                    if (i == J2ME_BTN_A) seen_a = 1;
+                    if (i == J2ME_BTN_B) seen_b = 1;
+                    break;
+                }
+            }
         }
+    }
+
+    if (seen_swap_resolved) {
+        cfg->swap_ab = swap_resolved;
+        if (swap_resolved && !seen_a && !seen_b) {
+            snprintf(cfg->gamepad[J2ME_BTN_A], sizeof(cfg->gamepad[J2ME_BTN_A]), "south");
+            snprintf(cfg->gamepad[J2ME_BTN_B], sizeof(cfg->gamepad[J2ME_BTN_B]), "east");
+        }
+    } else if (!seen_a && !seen_b) {
+        if (swap_ab_env && strcmp(swap_ab_env, "1") == 0) {
+            cfg->swap_ab = 1;
+            snprintf(cfg->gamepad[J2ME_BTN_A], sizeof(cfg->gamepad[J2ME_BTN_A]), "south");
+            snprintf(cfg->gamepad[J2ME_BTN_B], sizeof(cfg->gamepad[J2ME_BTN_B]), "east");
+        }
+    } else {
+        cfg->swap_ab = (strcmp(cfg->gamepad[J2ME_BTN_A], "south") == 0 &&
+                        strcmp(cfg->gamepad[J2ME_BTN_B], "east") == 0) ? 1 : 0;
     }
 }
 
@@ -731,23 +908,28 @@ int j2me_apply_save_config(const char *save_root, const struct j2me_input_cfg *c
         return -1;
     }
 
-    char body[512];
+    char body[4096];
     int n = snprintf(body, sizeof(body),
                      "swap_ab=%d\n"
                      "deadzone_left_pct=%d\n"
-                     "deadzone_right_pct=%d\n"
-                     "btn_a=%s\n"
-                     "btn_b=%s\n"
-                     "btn_x=%s\n"
-                     "btn_y=%s\n",
+                     "deadzone_right_pct=%d\n",
                      cfg->swap_ab ? 1 : 0,
                      cfg->deadzone_left_pct,
-                     cfg->deadzone_right_pct,
-                     cfg->btn_a,
-                     cfg->btn_b,
-                     cfg->btn_x,
-                     cfg->btn_y);
-    int rc = (n > 0 && (size_t)n < sizeof(body) && write_all_fd(fd, body, (size_t)n) == 0) ? 0 : -1;
+                     cfg->deadzone_right_pct);
+    int ok = (n > 0 && (size_t)n < sizeof(body));
+    size_t pos = ok ? (size_t)n : 0;
+    for (int i = 0; ok && i < J2ME_BTN_COUNT; i++) {
+        char clean[J2ME_CFG_POS_MAX];
+        sanitize_gamepad_csv(cfg->gamepad[i], clean, sizeof(clean));
+        int w = snprintf(body + pos, sizeof(body) - pos, "%s=%s\n",
+                         k_gizlet_btn_meta[i].cfg_key, clean);
+        if (w <= 0 || pos + (size_t)w >= sizeof(body)) {
+            ok = 0;
+            break;
+        }
+        pos += (size_t)w;
+    }
+    int rc = (ok && write_all_fd(fd, body, pos) == 0) ? 0 : -1;
     close(fd);
     if (rc == 0) {
         if (renameat(j2me_cfg_fd, tmp_name, j2me_cfg_fd, "input.cfg") != 0) {

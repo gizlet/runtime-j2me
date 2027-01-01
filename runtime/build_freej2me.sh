@@ -127,7 +127,8 @@ sdl_cflags=$(pkgconf --cflags sdl2)
 # shellcheck disable=SC2086
 gcc -std=c11 -O2 -Wall -Wextra -Werror -s -ffile-prefix-map=/in/= \
     $sdl_cflags \
-    /in/freej2me_sdl.c \
+    -I/in/sdl \
+    /in/sdl/*.c \
     -o "/out/$sdl_bin_out" \
     -Wl,--as-needed -lSDL2 -lm
 
